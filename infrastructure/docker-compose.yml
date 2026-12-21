@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgis/postgis:17-3.5
+    container_name: wandera-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wandera}
+      POSTGRES_USER: ${POSTGRES_USER:-wandera}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wandera_dev_password}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wandera} -d ${POSTGRES_DB:-wandera}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: wandera-redis
+    restart: unless-stopped
+    ports:
+    - "127.0.0.1:${REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
