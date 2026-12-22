@@ -18,6 +18,7 @@ class Settings:
     jwt_access_token_expire_minutes: int = int(
         os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "30")
     )
+    redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6380/0")
 
 
 settings = Settings()

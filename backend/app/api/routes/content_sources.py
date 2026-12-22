@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.db.models.user import User
 from app.db.session import get_db
+from app.modules.content.dispatcher import enqueue_content_source_processing
 from app.modules.content.schemas import (
     MAX_IDEMPOTENCY_KEY_LENGTH,
     ContentSourceCreate,
@@ -66,7 +67,11 @@ def submit_content_source(
             detail="Failed to store content source",
         ) from None
 
-    if not created:
+    if created:
+        # Dispatch only after PostgreSQL commit completes. If Redis is down,
+        # the source stays persisted with status='pending' for later retry.
+        enqueue_content_source_processing(source.id)
+    else:
         response.status_code = status.HTTP_200_OK
 
     return ContentSourceResponse.model_validate(source)
