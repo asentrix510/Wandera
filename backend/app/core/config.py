@@ -13,6 +13,11 @@ class Settings:
     app_name: str = os.getenv("APP_NAME", "wandera-api")
     api_v1_prefix: str = os.getenv("API_V1_PREFIX", "/api/v1")
     database_url: str = os.getenv("DATABASE_URL", "")
+    jwt_secret_key: str = os.getenv("JWT_SECRET_KEY", "")
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_minutes: int = int(
+        os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "30")
+    )
 
 
 settings = Settings()
