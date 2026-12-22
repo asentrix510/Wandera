@@ -110,14 +110,14 @@ def test_process_content_source_duplicate_claim_is_skipped(monkeypatch: Any) -> 
 
 def test_process_content_source_defers_without_marking_extracted(monkeypatch: Any) -> None:
     source_id = uuid.uuid4()
-    fake_source = SimpleNamespace(id=source_id, status="pending")
+    fake_source = SimpleNamespace(id=source_id, source_type="file", status="pending")
     factory, db = _make_fake_session_factory(existing_source=fake_source, claim_rowcount=1)
     monkeypatch.setattr(content_task_module, "get_session_local", lambda: factory)
 
     result = process_content_source.apply(args=[str(source_id)])
     assert result.result == {
         "status": "deferred",
-        "reason": "processing_pipeline_not_implemented",
+        "reason": "file_processing_not_implemented",
         "content_source_id": str(source_id),
     }
     assert db.commit.call_count == 2
