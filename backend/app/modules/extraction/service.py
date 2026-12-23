@@ -27,6 +27,10 @@ from app.modules.extraction.schemas import (
     normalize_place_name,
     validate_extraction_against_source,
 )
+from app.modules.extraction.validator import (
+    ExtractionValidationReport,
+    validate_extraction_mentions,
+)
 
 GROQ_PROVIDER_NAME = "groq"
 
@@ -40,6 +44,7 @@ class ExtractionOutcome:
     validation_errors: list[str]
     latency_ms: int
     token_usage: dict[str, int]
+    validation_report: ExtractionValidationReport | None = None
 
 
 def format_location_context(mention: PlaceMentionCandidate) -> str | None:
@@ -105,14 +110,19 @@ def extract_places_from_text(
                 completion.content,
                 source_text,
             )
+            quality_report = validate_extraction_mentions(
+                validated.mentions,
+                source_text,
+            )
             return ExtractionOutcome(
                 status="valid",
                 model_name=last_model,
                 prompt_version=PLACE_EXTRACTION_PROMPT_VERSION,
                 response=validated,
-                validation_errors=[],
+                validation_errors=quality_report.to_error_messages(),
                 latency_ms=total_latency_ms,
                 token_usage=total_tokens,
+                validation_report=quality_report,
             )
         except ExtractionValidationError as exc:
             last_errors = exc.errors
@@ -168,6 +178,8 @@ def persist_groq_extraction(
         if outcome.response is not None
         else None
     )
+    if raw_response is not None and outcome.validation_report is not None:
+        raw_response["_validation"] = outcome.validation_report.to_dict()
 
     extraction_result = ExtractionResult(
         content_source_id=source_id,

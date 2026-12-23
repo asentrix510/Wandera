@@ -24,6 +24,7 @@ from app.db.base import Base
 if TYPE_CHECKING:
     from app.db.models.extraction_result import ExtractionResult
     from app.db.models.place import Place
+    from app.db.models.place_candidate import PlaceCandidate
     from app.db.models.user_place import UserPlace
 
 
@@ -84,6 +85,12 @@ class PlaceMention(Base):
     saved_user_places: Mapped[list[UserPlace]] = relationship(
         "UserPlace",
         back_populates="source_mention",
+    )
+    candidates: Mapped[list[PlaceCandidate]] = relationship(
+        "PlaceCandidate",
+        back_populates="mention",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
     __table_args__ = (

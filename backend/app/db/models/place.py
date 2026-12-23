@@ -24,6 +24,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.db.models.place_category import PlaceCategory
+    from app.db.models.place_candidate import PlaceCandidate
     from app.db.models.place_mention import PlaceMention
     from app.db.models.user_place import UserPlace
 
@@ -97,6 +98,10 @@ class Place(Base):
     resolved_mentions: Mapped[list[PlaceMention]] = relationship(
         "PlaceMention",
         back_populates="resolved_place",
+    )
+    candidate_matches: Mapped[list[PlaceCandidate]] = relationship(
+        "PlaceCandidate",
+        back_populates="matched_place",
     )
 
     __table_args__ = (

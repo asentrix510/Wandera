@@ -10,6 +10,7 @@ celery_app = Celery(
     include=[
         "app.workers.tasks.diagnostics",
         "app.workers.tasks.content",
+        "app.workers.tasks.resolution",
     ],
 )
 

@@ -22,6 +22,20 @@ class Settings:
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     groq_model: str = os.getenv("GROQ_MODEL", "")
     groq_timeout_seconds: float = float(os.getenv("GROQ_TIMEOUT_SECONDS", "30"))
+    nominatim_base_url: str = os.getenv(
+        "NOMINATIM_BASE_URL",
+        "https://nominatim.openstreetmap.org",
+    )
+    nominatim_user_agent: str = os.getenv(
+        "NOMINATIM_USER_AGENT",
+        "Wandera/0.1 (contact: admin@wandera.local)",
+    )
+    nominatim_timeout_seconds: float = float(
+        os.getenv("NOMINATIM_TIMEOUT_SECONDS", "10")
+    )
+    nominatim_min_interval_seconds: float = float(
+        os.getenv("NOMINATIM_MIN_INTERVAL_SECONDS", "1.1")
+    )
 
 
 settings = Settings()
