@@ -26,6 +26,12 @@ from app.modules.content.retriever import (
     RetryableRetrievalError,
     fetch_html,
 )
+from app.modules.extraction.groq_client import GroqRateLimitError, GroqTransientError
+from app.modules.extraction.service import (
+    extract_places_from_text,
+    has_valid_groq_extraction,
+    persist_groq_extraction,
+)
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
@@ -136,7 +142,7 @@ def _persist_extracted_success(
 
     values: dict[str, object] = {
         "raw_text": extracted.text,
-        "metadata": metadata_snapshot,
+        "metadata_": metadata_snapshot,
         "status": "extracted",
         "error_message": None,
     }
@@ -167,6 +173,46 @@ def _revert_to_pending(db: Session, source_id: uuid.UUID) -> None:
     db.commit()
 
 
+def _run_groq_extraction_stage(
+    source_uuid: uuid.UUID,
+    extracted_text: str,
+) -> dict[str, str]:
+    """Run Groq place extraction outside any open DB transaction and persist."""
+    session_factory = get_session_local()
+
+    # Check idempotency in a short read session, then close before calling Groq.
+    db_check = session_factory()
+    try:
+        if has_valid_groq_extraction(db_check, source_uuid):
+            return {
+                "status": "skipped",
+                "reason": "already_extracted_by_groq",
+                "content_source_id": str(source_uuid),
+            }
+    finally:
+        db_check.close()
+
+    # External LLM call runs with NO open database session or transaction.
+    outcome = extract_places_from_text(extracted_text)
+
+    # Persist outcome in a fresh short-lived session.
+    db_write = session_factory()
+    try:
+        persist_groq_extraction(db_write, source_id=source_uuid, outcome=outcome)
+    except SQLAlchemyError:
+        db_write.rollback()
+        raise RetryableProcessingError("Failed to persist place extraction") from None
+    finally:
+        db_write.close()
+
+    mention_count = len(outcome.response.mentions) if outcome.response else 0
+    return {
+        "status": outcome.status,
+        "mention_count": str(mention_count),
+        "content_source_id": str(source_uuid),
+    }
+
+
 @celery_app.task(
     name="wandera.content.process_content_source",
     bind=True,
@@ -176,6 +222,8 @@ def _revert_to_pending(db: Session, source_id: uuid.UUID) -> None:
         RetryableProcessingError,
         RetryableRetrievalError,
         RetryableBrowserError,
+        GroqRateLimitError,
+        GroqTransientError,
         OperationalError,
     ),
     retry_backoff=True,
@@ -183,11 +231,11 @@ def _revert_to_pending(db: Session, source_id: uuid.UUID) -> None:
     retry_jitter=True,
 )
 def process_content_source(self, content_source_id: str) -> dict[str, str]:
-    """Retrieve and extract meaningful text for a persisted ContentSource.
+    """Retrieve, extract text, and run Groq place extraction for a ContentSource.
 
     Accepts only a ``content_source`` UUID string (never raw content or user ID).
-    For ``url`` sources, runs HTTPX + Trafilatura first and triggers Playwright
-    only when extracted content is insufficient and a JS shell is detected.
+    Closes database sessions before calling Groq so no transaction stays open
+    during external LLM inference.
     """
     try:
         source_uuid = uuid.UUID(content_source_id)
@@ -201,6 +249,9 @@ def process_content_source(self, content_source_id: str) -> dict[str, str]:
     session_factory = get_session_local()
     db = session_factory()
     started = time.monotonic()
+    extracted_text: str | None = None
+    retrieval_method = "direct_text"
+
     try:
         source = db.execute(
             select(ContentSource).where(ContentSource.id == source_uuid)
@@ -277,76 +328,70 @@ def process_content_source(self, content_source_id: str) -> dict[str, str]:
                 final_url=None,
                 latency_ms=int((time.monotonic() - started) * 1000),
             )
-            return {
-                "status": "extracted",
-                "retrieval_method": "direct_text",
-                "content_source_id": str(source_uuid),
-            }
+            extracted_text = cleaned
+            retrieval_method = "direct_text"
 
-        # source_type == "url": HTTPX + Trafilatura primary path
-        if not source.source_url:
-            _record_extraction_failure(
+        else:
+            # source_type == "url": HTTPX + Trafilatura primary path
+            if not source.source_url:
+                _record_extraction_failure(
+                    db,
+                    source_id=source_uuid,
+                    provider="httpx+trafilatura",
+                    status="failed",
+                    error_message="Content source is missing source_url",
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                )
+                return {
+                    "status": "failed",
+                    "reason": "missing_url",
+                    "content_source_id": str(source_uuid),
+                }
+
+            page = fetch_html(source.source_url)
+            extracted = extract_article_content(page.html, source_url=page.final_url)
+            provider = "trafilatura"
+            retrieval_method = "httpx"
+            final_url = page.final_url
+
+            # Selective Playwright fallback only when content is insufficient AND JS is indicated.
+            if not extracted.is_meaningful and extracted.needs_js_fallback:
+                rendered_page = fetch_rendered_html(page.final_url)
+                extracted = extract_article_content(
+                    rendered_page.html,
+                    source_url=rendered_page.final_url,
+                )
+                provider = "playwright+trafilatura"
+                retrieval_method = "playwright"
+                final_url = rendered_page.final_url
+
+            latency_ms = int((time.monotonic() - started) * 1000)
+
+            if not extracted.is_meaningful:
+                _record_extraction_failure(
+                    db,
+                    source_id=source_uuid,
+                    provider=provider,
+                    status="invalid",
+                    error_message="Extracted article content is empty or too short",
+                    latency_ms=latency_ms,
+                )
+                return {
+                    "status": "failed",
+                    "reason": "unusable_content",
+                    "content_source_id": str(source_uuid),
+                }
+
+            _persist_extracted_success(
                 db,
-                source_id=source_uuid,
-                provider="httpx+trafilatura",
-                status="failed",
-                error_message="Content source is missing source_url",
-                latency_ms=int((time.monotonic() - started) * 1000),
-            )
-            return {
-                "status": "failed",
-                "reason": "missing_url",
-                "content_source_id": str(source_uuid),
-            }
-
-        page = fetch_html(source.source_url)
-        extracted = extract_article_content(page.html, source_url=page.final_url)
-        provider = "trafilatura"
-        retrieval_method = "httpx"
-        final_url = page.final_url
-
-        # Selective Playwright fallback only when content is insufficient AND JS is indicated.
-        if not extracted.is_meaningful and extracted.needs_js_fallback:
-            rendered_page = fetch_rendered_html(page.final_url)
-            extracted = extract_article_content(
-                rendered_page.html,
-                source_url=rendered_page.final_url,
-            )
-            provider = "playwright+trafilatura"
-            retrieval_method = "playwright"
-            final_url = rendered_page.final_url
-
-        latency_ms = int((time.monotonic() - started) * 1000)
-
-        if not extracted.is_meaningful:
-            _record_extraction_failure(
-                db,
-                source_id=source_uuid,
+                source=source,
+                extracted=extracted,
                 provider=provider,
-                status="invalid",
-                error_message="Extracted article content is empty or too short",
+                retrieval_method=retrieval_method,
+                final_url=final_url,
                 latency_ms=latency_ms,
             )
-            return {
-                "status": "failed",
-                "reason": "unusable_content",
-                "content_source_id": str(source_uuid),
-            }
-
-        _persist_extracted_success(
-            db,
-            source=source,
-            extracted=extracted,
-            provider=provider,
-            retrieval_method=retrieval_method,
-            final_url=final_url,
-            latency_ms=latency_ms,
-        )
-        return {
-            "status": "extracted",
-            "retrieval_method": retrieval_method,
-            "content_source_id": str(source_uuid),
-        }
+            extracted_text = extracted.text
 
     except (PermanentRetrievalError, PermanentBrowserError) as exc:
         _record_extraction_failure(
@@ -371,7 +416,24 @@ def process_content_source(self, content_source_id: str) -> dict[str, str]:
         _revert_to_pending(db, source_uuid)
         raise
     except SQLAlchemyError:
-        db.rollback()
+        _revert_to_pending(db, source_uuid)
         raise RetryableProcessingError("Database persistence error") from None
     finally:
         db.close()
+
+    # Stage 2: Groq place extraction runs only after text extraction committed
+    # and session #1 is closed.
+    if extracted_text:
+        groq_result = _run_groq_extraction_stage(source_uuid, extracted_text)
+        return {
+            "status": "extracted",
+            "retrieval_method": retrieval_method,
+            "place_extraction_status": groq_result["status"],
+            "content_source_id": str(source_uuid),
+        }
+
+    return {
+        "status": "extracted",
+        "retrieval_method": retrieval_method,
+        "content_source_id": str(source_uuid),
+    }

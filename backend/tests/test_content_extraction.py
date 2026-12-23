@@ -271,11 +271,17 @@ def test_celery_url_processing_primary_httpx_success(monkeypatch: pytest.MonkeyP
         raise AssertionError("Playwright fallback should not run for static HTML")
 
     monkeypatch.setattr(content_task_module, "fetch_rendered_html", _should_not_run)
+    monkeypatch.setattr(
+        content_task_module,
+        "_run_groq_extraction_stage",
+        lambda sid, text: {"status": "skipped", "content_source_id": str(sid)},
+    )
 
     result = process_content_source.apply(args=[str(source_id)])
     assert result.result == {
         "status": "extracted",
         "retrieval_method": "httpx",
+        "place_extraction_status": "skipped",
         "content_source_id": str(source_id),
     }
     assert fallback_called is False
@@ -326,11 +332,17 @@ def test_celery_url_processing_triggers_playwright_fallback_success(
             method="playwright",
         ),
     )
+    monkeypatch.setattr(
+        content_task_module,
+        "_run_groq_extraction_stage",
+        lambda sid, text: {"status": "skipped", "content_source_id": str(sid)},
+    )
 
     result = process_content_source.apply(args=[str(source_id)])
     assert result.result == {
         "status": "extracted",
         "retrieval_method": "playwright",
+        "place_extraction_status": "skipped",
         "content_source_id": str(source_id),
     }
     db.add.assert_called_once()

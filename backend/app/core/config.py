@@ -19,6 +19,9 @@ class Settings:
         os.getenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "30")
     )
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6380/0")
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+    groq_model: str = os.getenv("GROQ_MODEL", "")
+    groq_timeout_seconds: float = float(os.getenv("GROQ_TIMEOUT_SECONDS", "30"))
 
 
 settings = Settings()
