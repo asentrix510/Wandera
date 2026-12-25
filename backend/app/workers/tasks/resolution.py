@@ -16,6 +16,8 @@ from app.modules.resolution.provider import (
     ProviderPermanentError,
     ProviderTransientError,
 )
+from app.modules.resolution.ranker import MentionRankingInput
+from app.modules.resolution.resolver import rank_and_resolve_mention
 from app.modules.resolution.service import (
     _extract_mention_context_map,
     _extract_mention_validation_map,
@@ -35,6 +37,7 @@ class _EligibleMentionJob:
     city: str | None
     region: str | None
     country: str | None
+    category_hint: str | None = None
 
 
 def _load_eligible_mentions(
@@ -71,6 +74,7 @@ def _load_eligible_mentions(
                     city=ctx.get("city"),
                     region=ctx.get("region"),
                     country=ctx.get("country"),
+                    category_hint=mention.category_hint,
                 )
             )
         return jobs
@@ -171,4 +175,80 @@ def generate_place_candidates(
         "candidates_inserted": inserted_total,
         "transient_errors": transient_errors,
         "permanent_errors": permanent_errors,
+    }
+
+
+@celery_app.task(
+    name="wandera.resolution.rank_and_resolve_mentions",
+    bind=True,
+    max_retries=2,
+    default_retry_delay=10,
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+    retry_jitter=True,
+)
+def rank_and_resolve_mentions(
+    self,
+    extraction_result_id: str,
+) -> dict[str, int | str]:
+    """Deterministically rank candidates and resolve or flag mentions.
+
+    Never makes external Nominatim or Groq calls.
+    """
+    try:
+        ext_uuid = uuid.UUID(extraction_result_id)
+    except (ValueError, TypeError):
+        logger.warning("Ignoring invalid extraction_result_id in ranking task")
+        return {"status": "permanent_error", "reason": "invalid_extraction_result_id"}
+
+    jobs = _load_eligible_mentions(ext_uuid)
+    if jobs is None:
+        return {
+            "status": "not_found_or_invalid",
+            "extraction_result_id": str(ext_uuid),
+        }
+
+    session_factory = get_session_local()
+    resolved_count = 0
+    needs_review_count = 0
+    unresolved_count = 0
+    skipped_count = 0
+    error_count = 0
+
+    for job in jobs:
+        db = session_factory()
+        try:
+            outcome = rank_and_resolve_mention(
+                db,
+                mention_id=job.mention_id,
+                mention_input=MentionRankingInput(
+                    raw_name=job.raw_name,
+                    place_type=job.category_hint,
+                    city=job.city,
+                    region=job.region,
+                    country=job.country,
+                ),
+            )
+            if outcome.status == "resolved":
+                resolved_count += 1
+            elif outcome.status == "needs_review":
+                needs_review_count += 1
+            elif outcome.status == "unresolved":
+                unresolved_count += 1
+            else:
+                skipped_count += 1
+        except SQLAlchemyError:
+            db.rollback()
+            error_count += 1
+        finally:
+            db.close()
+
+    return {
+        "status": "completed",
+        "extraction_result_id": str(ext_uuid),
+        "resolved": resolved_count,
+        "needs_review": needs_review_count,
+        "unresolved": unresolved_count,
+        "skipped": skipped_count,
+        "errors": error_count,
     }

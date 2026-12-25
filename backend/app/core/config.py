@@ -36,6 +36,12 @@ class Settings:
     nominatim_min_interval_seconds: float = float(
         os.getenv("NOMINATIM_MIN_INTERVAL_SECONDS", "1.1")
     )
+    resolution_min_confidence: float = float(
+        os.getenv("RESOLUTION_MIN_CONFIDENCE", "0.80")
+    )
+    resolution_min_margin: float = float(
+        os.getenv("RESOLUTION_MIN_MARGIN", "0.10")
+    )
 
 
 settings = Settings()
